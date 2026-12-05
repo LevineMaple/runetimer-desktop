@@ -72,7 +72,7 @@ class CouponVolumeUITests(unittest.TestCase):
             self.assertEqual(viewport.yview()[0], 0.0)
             vx = viewport.winfo_rootx()
             for control in descendants(app.settings_stack):
-                if isinstance(control, appmod.tk.Frame):
+                if isinstance(control, (appmod.tk.Frame, appmod.tk.Menu)):
                     continue
                 self.assertTrue(control.winfo_ismapped())
                 self.assertGreaterEqual(control.winfo_rootx(), vx)

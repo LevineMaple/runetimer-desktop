@@ -1049,6 +1049,7 @@ class MapleTimerApp:
         self.rune_sound_enabled = True
         self.booster_mode_enabled = False
         self.janus_enabled = False
+        self.janus_grace_enabled = False
         self.janus_region = None
         self.janus_client_size = None
         self.booster_use_count = 3
@@ -2364,6 +2365,7 @@ class MapleTimerApp:
         self.rune_sound_enabled = clamp_bool(data.get("rune_sound_enabled"), self.rune_sound_enabled)
         self.booster_mode_enabled = clamp_bool(data.get("booster_mode_enabled"), self.booster_mode_enabled)
         self.janus_enabled = clamp_bool(data.get("janus_enabled"), False)
+        self.janus_grace_enabled = clamp_bool(data.get("janus_grace_enabled"), False)
         region = data.get("janus_region")
         client = data.get("janus_client_size")
         self.janus_region = None
@@ -2428,6 +2430,7 @@ class MapleTimerApp:
             "rune_sound_enabled": self.rune_sound_enabled,
             "booster_mode_enabled": self.booster_mode_enabled,
             "janus_enabled": self.janus_enabled,
+            "janus_grace_enabled": bool(getattr(self, "janus_grace_enabled", False)),
             "janus_region": self.janus_region,
             "janus_client_size": self.janus_client_size,
             "booster_use_count": normalize_booster_use_count(getattr(self, "booster_use_count", 3)),
@@ -2760,6 +2763,8 @@ class MapleTimerApp:
         self._settings_toggle_row(right, "수동 모드", self.offline_mode_enabled, self._set_offline_mode_enabled)
         self._settings_toggle_row(right, "부스터 모드", self.booster_mode_enabled, self._set_booster_mode_enabled)
         self._settings_toggle_row(right, "야누스 알림음", self.janus_enabled, self._set_janus_enabled)
+        self._settings_toggle_row(right, "야누스 끊김 보정 5초", self.janus_grace_enabled,
+                                  self._set_janus_grace_enabled)
         janus_row = self._settings_volume_row(right, "야누스 볼륨", self.janus_volume, self._set_janus_volume)
         if LOW_RES:
             janus_row.pack_configure(pady=0)
@@ -4289,7 +4294,8 @@ class MapleTimerApp:
                                 tags=("widget_janus_icon",))
             self.widget_janus_text_item = canvas.create_text(
                 janus_x, value_y, text=self._janus_widget_text(time.monotonic()),
-                fill="#ffffff", font=widget_value_font, tags=("widget_janus_time",))
+                fill=self._janus_widget_fill(time.monotonic()), font=widget_value_font,
+                tags=("widget_janus_time",))
         canvas.create_text(left_x, value_y, text=f"{elapsed_minutes} / {total_minutes}", fill="#eef3f4", font=widget_value_font, anchor="center")
 
         display_seconds = max(0, int(self._warning_remaining_float() + 0.999))
@@ -4358,7 +4364,8 @@ class MapleTimerApp:
             canvas.itemconfigure(item, text=str(display_seconds), fill=number_fill)
             janus_item = getattr(self, "widget_janus_text_item", None)
             if janus_item is not None:
-                canvas.itemconfigure(janus_item, text=self._janus_widget_text(now))
+                canvas.itemconfigure(janus_item, text=self._janus_widget_text(now),
+                                     fill=self._janus_widget_fill(now))
             if getattr(self, "halfhour_enabled", False):
                 coupon_item = getattr(self, "widget_coupon_text_item", None)
                 if coupon_item is not None:
@@ -5238,6 +5245,17 @@ class MapleTimerApp:
 
     def _janus_widget_text(self, now=None):
         return "--:--"
+
+    def _janus_widget_estimated(self, now=None):
+        """True while the shown Janus time is predicted rather than just read."""
+        return False
+
+    def _janus_widget_fill(self, now=None):
+        return "#8f9ca3" if self._janus_widget_estimated(now) else "#ffffff"
+
+    def _set_janus_grace_enabled(self, value):
+        self.janus_grace_enabled = bool(value)
+        self._save_settings()
 
     def _set_janus_enabled(self, value):
         self.janus_enabled = bool(value)

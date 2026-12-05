@@ -6,23 +6,33 @@ from functools import lru_cache
 
 from PIL import Image, ImageChops
 
-# The HUD uses small raster digits. Alternatives cover the flat and rounded
-# strokes seen after UI scaling. The 3 and 4 variants include the supplied 3:34.
+# The HUD uses small raster digits. The first variant of each digit is the
+# shape measured from live 1x captures (tests/fixtures/janus-*.png); the
+# others cover the flat and rounded strokes seen after UI scaling.
 _GLYPHS = {
-    '0': ['.###./##.##/#...#/#...#/#...#/#...#/#...#/##.##/.###.'],
-    '1': ['..#../.##../..#../..#../..#../..#../..#../..#../.###.',
+    '0': ['.####./##..##/#....#/#....#/#....#/#....#/#....#/##..##/.####.',
+          '.###./##.##/#...#/#...#/#...#/#...#/#...#/##.##/.###.'],
+    '1': ['.##/###/..#/..#/..#/..#/..#/..#/..#',
+          '..#../.##../..#../..#../..#../..#../..#../..#../.###.',
           '.##/###/.##/.##/.##/.##/.##/.##/.##'],
-    '2': ['####./...##/....#/....#/...#./..#../.#.../#..../#####',
+    '2': ['#####/....#/....#/....#/...##/..##./.##../##.../#####',
+          '####./...##/....#/....#/...#./..#../.#.../#..../#####',
           '.###./#...#/....#/...##/..##./.#.../##.../#..../#####'],
-    '3': ['#####/....#/....#/...##/.###./...##/....#/...##/####.',
+    '3': ['#####/...##/....#/...##/.###./...##/....#/...##/####.',
+          '#####/....#/....#/...##/.###./...##/....#/...##/####.',
           '####./...##/....#/...##/.###./....#/....#/...##/####.',
           '.###./#...#/....#/...##/..##./...##/....#/#...#/.###.'],
     '4': ['...##./...##./..###./..#.#./.#..#./##.##./######/....#./....#.'],
-    '5': ['#####/#..../#..../####./...##/....#/....#/...##/####.'],
-    '6': ['..###/.#.../#..../####./##..#/#...#/#...#/##.##/.###.'],
-    '7': ['#####/....#/...##/...#./..##./..#../..#../.#.../.#...'],
-    '8': ['.###./##.##/#...#/##.##/.###./##.##/#...#/##.##/.###.'],
-    '9': ['.###./##.##/#...#/#...#/.####/....#/....#/...#./###..'],
+    '5': ['#####/#..../#..../##.../####./...##/....#/...##/####.',
+          '#####/#..../#..../####./...##/....#/....#/...##/####.'],
+    '6': ['.#####/##..../#...../#...../#####./#...##/#....#/##..##/.####.',
+          '..###/.#.../#..../####./##..#/#...#/#...#/##.##/.###.'],
+    '7': ['######/....##/....#./...##./...#../..##../..#.../..#.../.#....',
+          '#####/....#/...##/...#./..##./..#../..#../.#.../.#...'],
+    '8': ['.####./##..##/#....#/##..##/.####./##..##/#....#/##..##/.####.',
+          '.###./##.##/#...#/##.##/.###./##.##/#...#/##.##/.###.'],
+    '9': ['.####./##..##/#....#/##..##/.#####/.....#/.....#/....##/#####.',
+          '.###./##.##/#...#/#...#/.####/....#/....#/...#./###..'],
 }
 
 
@@ -145,19 +155,25 @@ _RIM_RUN = re.compile(rb'\xff{6,}')
 
 
 def _violet_mask(rgb):
+    # The dark rim drifts from (84,87,115) to a bluer (59,75,105) as the buff
+    # nears expiry, so green may exceed red. The light frame line just above
+    # the rim must stay excluded or it hides the rim's top stroke. That line
+    # can be as dim as (178,189,218), and a purple map behind the HUD is
+    # similar, so keep only dark pixels: the rim's red stays near 50-90.
     red, green, blue = rgb.split()
     mask = ImageChops.subtract(blue, red).point(lambda v: 255 if v > 12 else 0)
     for channel in (ImageChops.subtract(blue, green).point(lambda v: 255 if v > 22 else 0),
-                    ImageChops.subtract(green, red).point(lambda v: 255 if v <= 3 else 0),
-                    red.point(lambda v: 255 if v > 15 else 0)):
+                    ImageChops.subtract(green, red).point(lambda v: 255 if v <= 24 else 0),
+                    red.point(lambda v: 255 if 15 < v <= 110 else 0)):
         mask = ImageChops.darker(mask, channel)
     return mask
 
 
 def _rim_boxes(mask):
-    # The very top of the circular purple rim is one horizontal stroke about
-    # half the icon width. Use it to delimit a local search before measuring
-    # the icon. Other purple skills elsewhere cannot expand its bounding box.
+    # The very top of the circular rim is one horizontal stroke about half the
+    # icon width. Derive candidate icon squares from that stroke alone: a
+    # bounding box of nearby mask pixels would absorb neighbouring icons or
+    # bar edges and shift the box. _rim_score picks the best candidate.
     width, height = mask.size
     pixels = mask.tobytes()
     for y in range(height):
@@ -168,16 +184,15 @@ def _rim_boxes(mask):
                 continue
             if y and pixels.find(b'\xff', run.start()-width, run.end()-width) >= 0:
                 continue
-            center = (run.start()+run.end())//2-offset
-            radius = round(span*1.12)+1
-            left, right = max(0, center-radius), min(width, center+radius)
-            local = mask.crop((left, y, right, min(height, y+2*radius))).getbbox()
-            if local:
-                x1, _, x2, bottom = local
-                w = x2-x1
-                if (min(w, bottom) >= 12 and .8 <= w/bottom <= 1.25
-                        and abs((x1+x2)/2+left-center) <= w*.12):
-                    yield left+x1, y, left+x2, y+bottom
+            doubled_center = run.start()+run.end()-2*offset
+            for ratio in range(16, 23):  # icon diameter is 1.6-2.2 x the stroke
+                size = round(span*ratio/10)
+                if size < 12 or y+size > height+1:
+                    continue
+                for shift in (-1, 0, 1):
+                    left = (doubled_center-size)//2+shift
+                    if 0 <= left and left+size <= width:
+                        yield left, y, left+size, min(height, y+size)
 
 
 def _rim_score(rgb, box):
@@ -186,11 +201,13 @@ def _rim_score(rgb, box):
     return max(_correlation(data, ref) for ref in _TOP_RIMS)
 
 
-def read_observation(image):
-    """Locate the Janus icon within the selected skill bar, then read its label."""
+def observe(image):
+    """Locate the Janus icon within the selected skill bar, then read its label.
+
+    Returns (icon_present, seconds or None, icon box or None)."""
     if image is None or not (10 <= image.width <= MAX_REGION_WIDTH
                              and 10 <= image.height <= MAX_REGION_HEIGHT):
-        return False, None
+        return False, None, None
     rgb = image.convert('RGB')
     violet = _violet_mask(rgb)
     matches = []
@@ -199,17 +216,39 @@ def read_observation(image):
         if score >= .63:
             matches.append((score, box))
     if not matches:
-        return False, None
+        return False, None, None
     matches.sort(reverse=True)
     _, (left, top, right, bottom) = matches[0]
     for _, (x1, y1, x2, y2) in matches[1:]:
         # Multiple independent Janus-like icons with different labels would
         # make the countdown ambiguous. Overlapping proposals are one icon.
         if x1 >= right or x2 <= left or y1 >= bottom or y2 <= top:
-            return False, None
+            return False, None, None
+    box = (left, top, right, bottom)
+    return True, _read_label(rgb, box), box
+
+
+def _read_label(rgb, box):
+    left, top, right, bottom = box
     height = bottom-top
-    label = rgb.crop((left, top+height//4, right, top+height*4//5))
-    return True, read_seconds(label)
+    return read_seconds(rgb.crop((left, top+height//5, right, top+height*17//20)))
+
+
+def read_at(image, box):
+    """Read the label where the icon was last found, for frames in which the
+    rim itself was not recognized (cursor, tooltip, fading). Seconds or None."""
+    if image is None or box is None:
+        return None
+    left, top, right, bottom = box
+    if not (0 <= left < right <= image.width and 0 <= top < bottom <= image.height):
+        return None
+    return _read_label(image.convert('RGB'), box)
+
+
+def read_observation(image):
+    """(icon_present, seconds or None) for the selected skill bar."""
+    present, seconds, _ = observe(image)
+    return present, seconds
 
 
 class JanusTracker:

@@ -6,6 +6,8 @@ import os
 import sys
 import threading
 import time
+from collections import deque
+from dataclasses import replace
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -17,6 +19,12 @@ from pc_janus_reader import JanusTracker
 from pc_halfhour import HalfHourMixin
 
 cap.enable_dpi()
+# Optional display-only bridge: after a lost Janus read keep counting down the
+# last confirmed deadline for this long while sampling continues.
+JANUS_GRACE_SECONDS = 5.0
+JANUS_STATS_SECONDS = 60.0
+# How long after the last confirmed countdown a read at the old icon box counts.
+JANUS_KEPT_SECONDS = 15.0
 DATA = Path(os.environ.get('RUNE_TIMER_PC_DATA', str(Path.home()/'AppData/Roaming/RuneTimerThisPC')))
 
 def seed_settings():
@@ -136,6 +144,12 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
         self._janus_tracker = JanusTracker()
         self._janus_hwnd = None
         self._janus_next_sample = 0.0
+        self._janus_grace_deadline = self._janus_grace_seen = None
+        self._janus_stats = deque()
+        self._janus_fail_frames = deque(maxlen=6)
+        self._janus_last_read_frame = None
+        self._janus_preview = None
+        self._janus_last_box = None
         self.janus_status = '꺼짐'
         self._janus_audio = BoosterAudio(
             base.resource_path('assets', 'sounds', 'janus.wav'),
@@ -189,6 +203,9 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
         self._janus_tracker = JanusTracker()
         self._janus_hwnd = None
         self._janus_next_sample = 0.0
+        self._janus_grace_deadline = self._janus_grace_seen = None
+        self._janus_stats = deque()
+        self._janus_last_box = None
         if self._janus_active():
             self.janus_status = '남은 시간 판독 대기'
             self._janus_cancel = threading.Event()
@@ -211,45 +228,127 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
                 if sample is not None and now - sample.captured < 1.5:
                     self._apply_janus_sample(sample)
                 else:
+                    self._record_janus_outcome(now, 'blocked')
                     self._janus_tracker.update(None, now, icon_present=False)
             except Exception as exc:
                 if self.janus_status != '아이콘 캡처 실패':
                     base.log_error('janus_capture', exc)
                 self.janus_status = '아이콘 캡처 실패'
+                self._record_janus_outcome(now, 'blocked')
                 self._janus_tracker.update(None, now, icon_present=False)
             self._janus_future = None
         if self._janus_future is None and now >= self._janus_next_sample:
             if self._janus_executor is None:
                 self._janus_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='janus')
             self._janus_future = self._janus_executor.submit(
-                sample_janus, tuple(self.janus_region), tuple(self.janus_client_size), self._janus_cancel)
+                sample_janus, tuple(self.janus_region), tuple(self.janus_client_size), self._janus_cancel,
+                self._janus_last_box)
             self._janus_next_sample = now + 0.45
         self._janus_after = self.root.after(100, self._janus_tick)
 
-    def _janus_widget_text(self, now=None):
-        tracker = self._janus_tracker
-        if tracker.previous is None:
-            return '--:--'
+    def _janus_display(self, now=None):
+        """(text, estimated): the read value, the tracker's digitless forecast,
+        or, with the grace option, the last confirmed deadline for 5 seconds."""
         now = time.monotonic() if now is None else now
-        seconds, observed = tracker.previous
-        if now - observed >= 1:
-            if not tracker.decreasing or tracker.deadline is None:
-                return '--:--'
-            seconds = math.ceil(tracker.deadline - now)
-        if seconds <= 0:
-            return '--:--'
+        tracker = self._janus_tracker
+        seconds = None
+        estimated = False
+        if tracker.previous is not None:
+            seconds, observed = tracker.previous
+            if now - observed >= 1:
+                seconds = None
+                if tracker.decreasing and tracker.deadline is not None:
+                    seconds, estimated = math.ceil(tracker.deadline - now), True
+        if (seconds is None and getattr(self, 'janus_grace_enabled', False)
+                and self._janus_grace_deadline is not None
+                and now - self._janus_grace_seen <= JANUS_GRACE_SECONDS):
+            seconds, estimated = math.ceil(self._janus_grace_deadline - now), True
+        if seconds is None or seconds <= 0:
+            return '--:--', False
         minutes, seconds = divmod(seconds, 60)
-        return f'{minutes}:{seconds:02d}'
+        return f'{minutes}:{seconds:02d}', estimated
+
+    def _janus_widget_text(self, now=None):
+        return self._janus_display(now)[0]
+
+    def _janus_widget_estimated(self, now=None):
+        return self._janus_display(now)[1]
+
+    def _record_janus_outcome(self, now, kind, frame=None):
+        stats = self._janus_stats
+        stats.append((now, kind))
+        while stats and now - stats[0][0] > JANUS_STATS_SECONDS:
+            stats.popleft()
+        if frame is None:
+            return
+        if kind == 'read':
+            self._janus_last_read_frame = frame
+        elif kind in ('digits', 'icon', 'kept'):
+            self._janus_fail_frames.append((time.strftime('%H%M%S'), kind, frame))
+
+    def _janus_stats_summary(self):
+        counts = {}
+        for _, kind in self._janus_stats:
+            counts[kind] = counts.get(kind, 0) + 1
+        read = counts.get('read', 0) + counts.get('kept', 0)
+        observed = read + counts.get('digits', 0) + counts.get('icon', 0)
+        if not observed and not counts.get('blocked'):
+            return '최근 1분 판독 기록 없음'
+        rate = f"{round(100 * read / observed)}%" if observed else '-'
+        kept = f" (이전 위치 {counts['kept']})" if counts.get('kept') else ''
+        return (f"최근 1분 판독 {rate} ({read}/{observed}){kept}"
+                f" · 숫자 놓침 {counts.get('digits', 0)} · 아이콘 놓침 {counts.get('icon', 0)}"
+                f" · 가려짐/창 문제 {counts.get('blocked', 0)}")
+
+    def _janus_expected_seconds(self, now):
+        # The countdown a kept-position read must match: the tracker's forecast,
+        # or the last confirmed deadline right after the tracker lost the icon.
+        tracker = self._janus_tracker
+        if tracker.decreasing and tracker.deadline is not None:
+            return tracker.deadline - now
+        if (self._janus_grace_deadline is not None
+                and now - self._janus_grace_seen <= JANUS_KEPT_SECONDS):
+            return self._janus_grace_deadline - now
+        return None
 
     def _apply_janus_sample(self, sample):
         if sample.hwnd and self._janus_hwnd and sample.hwnd != self._janus_hwnd:
             self._janus_tracker = JanusTracker()
+            self._janus_grace_deadline = self._janus_grace_seen = None
+            self._janus_last_box = None
         if sample.hwnd:
             self._janus_hwnd = sample.hwnd
+        if sample.kept:
+            expected = self._janus_expected_seconds(sample.captured)
+            if expected is None or abs(expected - sample.seconds) > 1.5:
+                # Another buff may have slid into the old slot: only a value
+                # that continues the confirmed countdown is trusted.
+                sample = replace(sample, seconds=None, icon_present=False, icon_box=None,
+                                 kept=False, status='야누스 아이콘 대기')
         self.janus_status = sample.status
-        if self._janus_tracker.update(sample.seconds, sample.captured, icon_present=sample.icon_present,
-                                      region_observed=sample.region_observed):
+        if not sample.region_observed:
+            kind = 'blocked'
+        elif sample.seconds is not None:
+            kind = 'kept' if sample.kept else 'read'
+        else:
+            kind = 'digits' if sample.icon_present else 'icon'
+        self._record_janus_outcome(sample.captured, kind, sample.frame)
+        if sample.frame is not None:
+            self._janus_preview = (sample.frame, sample.icon_box, kind, sample.captured)
+        if sample.icon_box is not None and not sample.kept:
+            self._janus_last_box = sample.icon_box
+        tracker = self._janus_tracker
+        if tracker.update(sample.seconds, sample.captured, icon_present=sample.icon_present,
+                          region_observed=sample.region_observed):
             self._play_janus_sound()
+        # The grace display only remembers a countdown the tracker confirmed.
+        # A newer value above that forecast (an extension) makes it stale.
+        if tracker.decreasing and tracker.deadline is not None:
+            self._janus_grace_deadline, self._janus_grace_seen = tracker.deadline, sample.captured
+        elif self._janus_grace_deadline is not None:
+            latest = tracker.candidate or tracker.previous
+            if latest and latest[0] > math.ceil(self._janus_grace_deadline - latest[1]) + 1:
+                self._janus_grace_deadline = self._janus_grace_seen = None
 
     def _janus_sound_file(self):
         if self.janus_sound_path:
@@ -650,23 +749,24 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
         win.configure(bg='#14191d');win.attributes('-topmost',True)
         left,top,right,bottom=cap.desktop_bounds()
         positions=[(max(left,right-660),top+40),(left+20,top+40),
-                   (max(left,right-660),max(top,bottom-540))]
+                   (max(left,right-660),max(top,bottom-700))]
         blocked=[self._get_app_rect(),self.rune_region]
         def free(pos):
             x,y=pos
-            return not any(r and min(x+640,r[2])>max(x,r[0]) and min(y+500,r[3])>max(y,r[1]) for r in blocked)
+            return not any(r and min(x+640,r[2])>max(x,r[0]) and min(y+660,r[3])>max(y,r[1]) for r in blocked)
         px,py=next((p for p in positions if free(p)),positions[0])
-        win.geometry(f'640x500{px:+d}{py:+d}');win.minsize(560,440)
+        win.geometry(f'640x660{px:+d}{py:+d}');win.minsize(560,600)
         win.protocol('WM_DELETE_WINDOW',lambda:(win.destroy(),setattr(self,'pc_diag',None)))
         tk.Label(win,text='이 PC용 수정판  •  미니맵 감시',bg='#14191d',fg='#4af1ae',font=('맑은 고딕',15,'bold')).pack(anchor='w',padx=18,pady=(16,8))
         self.pc_status_var=tk.StringVar(value=self.pc_status)
         tk.Label(win,textvariable=self.pc_status_var,bg='#14191d',fg='white',font=('맑은 고딕',11),wraplength=600,justify='left').pack(anchor='w',padx=18)
         self.pc_preview=tk.Label(win,bg='#080b0e',fg='#99a7ae',text='캡처 대기 중')
         self.pc_preview.pack(fill='both',expand=True,padx=18,pady=12)
+        self._build_janus_diagnostics(win)
         self.pc_info_var=tk.StringVar()
         tk.Label(win,textvariable=self.pc_info_var,bg='#14191d',fg='#b3bfc5',font=('맑은 고딕',9),justify='left').pack(anchor='w',padx=18)
         row=tk.Frame(win,bg='#14191d');row.pack(fill='x',padx=18,pady=14)
-        for label,command in [('다시 찾기',self._research),('직접 지정',self._select_rune_region),('룬 소리 테스트',self._test_rune_sound),('진단 저장',self._save_diagnostic)]:
+        for label,command in [('다시 찾기',self._research),('직접 지정',self._select_rune_region),('룬 소리 테스트',self._test_rune_sound),('야누스 지정',self._select_janus_region_from_diagnostics),('진단 저장',self._save_diagnostic)]:
             tk.Button(row,text=label,command=command,bg='#253d36',fg='white',relief='flat',padx=9,pady=8).pack(side='left',padx=(0,6))
         self._refresh_diagnostics()
 
@@ -681,6 +781,7 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
     def _refresh_diagnostics(self):
         if not self.pc_diag or not self.pc_diag.winfo_exists():return
         self.pc_status_var.set(self.pc_status + (f"\n야누스 · {self.janus_status}" if self.janus_enabled else ""))
+        self._refresh_janus_diagnostics()
         result=self.pc_last_result
         frame=result.get('captured')
         if frame is not None:
@@ -693,7 +794,94 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
         else:self.pc_preview.configure(image='',text='캡처 대기 중')
         region=result.get('region') or self.rune_region
         hwnd=(self.pc_selected_window or {}).get('hwnd','-')
-        self.pc_info_var.set(f'룬 점수 {self.rune_score:.1f} / 기준 {self.rune_threshold:.0f}   ·   연속 확인 {self.pc_hit_count}/2\n캡처 영역 {region}   ·   게임 창 {hwnd}\n룬 알림 {"켜짐" if self.rune_sound_enabled else "꺼짐"} / 볼륨 {self.rune_volume}   ·   설정에서 캡처 확인')
+        self.pc_info_var.set(f'룬 점수 {self.rune_score:.1f} / 기준 {self.rune_threshold:.0f}   ·   연속 확인 {self.pc_hit_count}/2\n캡처 영역 {region}   ·   게임 창 {hwnd}\n룬 알림 {"켜짐" if self.rune_sound_enabled else "꺼짐"} / 볼륨 {self.rune_volume}   ·   설정에서 캡처 확인'
+                             + (f'\n야누스 {self._janus_stats_summary()}'
+                                f'   ·   끊김 보정 {"켜짐" if self.janus_grace_enabled else "꺼짐"}'
+                                if self.janus_enabled else ''))
+
+    JANUS_PREVIEW_COLORS = {'read': '#34c778', 'kept': '#3fa7e0', 'digits': '#f0a93b', 'icon': '#eb2d2d'}
+
+    def _build_janus_diagnostics(self, win):
+        box = tk.Frame(win, bg='#14191d')
+        box.pack(fill='x', padx=18, pady=(0, 6))
+        tk.Label(box, text='야누스 캡처', bg='#14191d', fg='#c9b3ff',
+                 font=('맑은 고딕', 11, 'bold')).pack(anchor='w')
+        row = tk.Frame(box, bg='#14191d')
+        row.pack(fill='x', pady=(4, 0))
+        self.pc_janus_preview = tk.Label(row, bg='#080b0e', fg='#99a7ae', width=48, height=7,
+                                         text='캡처 대기 중')
+        self.pc_janus_preview.pack(side='left')
+        self.pc_janus_zoom = tk.Label(row, bg='#080b0e')
+        self.pc_janus_zoom.pack(side='left', padx=(8, 0))
+        self.pc_janus_info = tk.StringVar()
+        tk.Label(row, textvariable=self.pc_janus_info, bg='#14191d', fg='#d9e1e5',
+                 font=('맑은 고딕', 9), justify='left', wraplength=150).pack(side='left', padx=(10, 0), anchor='n')
+        tk.Label(box, text='테두리 색  초록: 판독 성공 · 파랑: 이전 위치에서 판독 · 주황: 숫자 놓침 · 빨강: 아이콘 놓침',
+                 bg='#14191d', fg='#8f9ca3', font=('맑은 고딕', 8)).pack(anchor='w', pady=(3, 0))
+        self.pc_janus_photos = (None, None)
+
+    def _janus_preview_images(self, max_size=(340, 104), zoom_size=96):
+        # (region image, zoomed icon or None, kind) with the found icon outlined.
+        preview = getattr(self, '_janus_preview', None)
+        if preview is None:
+            return None
+        frame, icon_box, kind, _ = preview
+        image = frame.convert('RGB')
+        fit = min(max_size[0] / image.width, max_size[1] / image.height, 4)
+        scale = int(fit) if fit >= 1 else fit   # whole pixels stay crisp
+        region = image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))),
+                              Image.Resampling.NEAREST)
+        color = self.JANUS_PREVIEW_COLORS.get(kind, '#eb2d2d')
+        draw = ImageDraw.Draw(region)
+        zoom = None
+        if icon_box:
+            x1, y1, x2, y2 = (round(v * scale) for v in icon_box)
+            draw.rectangle((x1 - 1, y1 - 1, x2, y2), outline=color, width=2)
+            left, top, right, bottom = icon_box
+            pad = 3
+            crop = image.crop((max(0, left - pad), max(0, top - pad),
+                               min(image.width, right + pad), min(image.height, bottom + pad)))
+            factor = max(1, zoom_size // max(crop.size))
+            zoom = crop.resize((crop.width * factor, crop.height * factor), Image.Resampling.NEAREST)
+            ImageDraw.Draw(zoom).rectangle((0, 0, zoom.width - 1, zoom.height - 1), outline=color, width=2)
+        else:
+            draw.rectangle((0, 0, region.width - 1, region.height - 1), outline=color, width=2)
+        return region, zoom, kind
+
+    def _select_janus_region_from_diagnostics(self):
+        if not self.janus_enabled:
+            messagebox.showinfo('야누스 지정', '설정에서 야누스 알림음을 먼저 켜 주세요.', parent=self.pc_diag)
+            return
+        self._select_janus_region()
+
+    def _refresh_janus_diagnostics(self):
+        if getattr(self, 'pc_janus_preview', None) is None:
+            return
+        now = time.monotonic()
+        message = None
+        if not self.janus_enabled:
+            message = '설정에서 야누스 알림음을 켜면 표시됩니다'
+        elif not self.janus_region:
+            message = "'야누스 지정' 버튼으로 야누스 아이콘 영역을 지정하세요"
+        images = None if message else self._janus_preview_images()
+        if images is None:
+            self.pc_janus_preview.configure(image='', text=message or '캡처 대기 중', width=48, height=7)
+            self.pc_janus_zoom.configure(image='')
+            self.pc_janus_photos = (None, None)
+            self.pc_janus_info.set('' if message else self.janus_status)
+            return
+        region, zoom, kind = images
+        region_photo = ImageTk.PhotoImage(region)
+        zoom_photo = ImageTk.PhotoImage(zoom) if zoom is not None else None
+        self.pc_janus_preview.configure(image=region_photo, text='', width=region.width, height=region.height)
+        self.pc_janus_zoom.configure(image=zoom_photo or '')
+        self.pc_janus_photos = (region_photo, zoom_photo)
+        age = now - self._janus_preview[3]
+        shown, estimated = self._janus_display(now)
+        lines = [f'위젯 표시 {shown}' + (' (보정 중)' if estimated else ''), f'상태 {self.janus_status}']
+        if age >= 2:
+            lines.append(f'마지막 캡처 {age:.0f}초 전')
+        self.pc_janus_info.set('\n'.join(lines))
 
     def _test_rune_sound(self):
         volume=max(30,self.rune_volume)
@@ -711,6 +899,17 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
             if frame is not None:frame.save(folder/(key+'.png'))
         meta={k:v for k,v in result.items() if k not in ('captured','minimap')}
         meta.update(status=self.pc_status,desktop=cap.desktop_bounds(),windows=cap.maple_windows(),threshold=self.rune_threshold)
+        if self.janus_enabled:
+            # Failed Janus reads are what a recognition report needs most.
+            saved=[]
+            for index,(stamp,kind,frame) in enumerate(self._janus_fail_frames):
+                name=f'janus-fail-{index+1}-{stamp}-{kind}.png'
+                frame.save(folder/name); saved.append(name)
+            if self._janus_last_read_frame is not None:
+                self._janus_last_read_frame.save(folder/'janus-last-read.png'); saved.append('janus-last-read.png')
+            meta.update(janus=dict(status=self.janus_status,stats=self._janus_stats_summary(),
+                                   region=self.janus_region,client_size=self.janus_client_size,
+                                   grace_enabled=self.janus_grace_enabled,images=saved))
         (folder/'status.json').write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding='utf-8')
         messagebox.showinfo('진단 저장',f'이 PC에 저장했습니다.\n{folder}',parent=self.pc_diag)
 

@@ -167,7 +167,7 @@ class BoosterUITests(unittest.TestCase):
             content_fits = app.settings_stack.winfo_reqheight() <= viewport.winfo_height()
             vx, vy = viewport.winfo_rootx(), viewport.winfo_rooty()
             for control in descendants(app.settings_stack):
-                if isinstance(control, pc_app.tk.Frame):
+                if isinstance(control, (pc_app.tk.Frame, pc_app.tk.Menu)):
                     continue
                 self.assertTrue(control.winfo_ismapped(), str(control))
                 self.assertGreaterEqual(control.winfo_rootx(), vx, str(control))

@@ -2,11 +2,11 @@
 import ctypes
 import time
 from ctypes import wintypes as W
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from PIL import Image
 
 import pc_capture as cap
-from pc_janus_reader import MAX_REGION_WIDTH, MAX_REGION_HEIGHT, read_observation
+from pc_janus_reader import MAX_REGION_WIDTH, MAX_REGION_HEIGHT, observe, read_at
 
 # Explicit handle-sized return types are necessary on 64-bit Windows.
 _gdi = ctypes.WinDLL('gdi32', use_last_error=True)
@@ -93,9 +93,15 @@ class JanusSample:
     hwnd: int | None = None
     icon_present: bool = False
     region_observed: bool = False
+    # The captured skill-bar pixels, kept so failed reads can be saved for a
+    # recognition report. Not part of the sample's identity.
+    frame: object = field(default=None, compare=False, repr=False)
+    icon_box: tuple | None = field(default=None, compare=False)
+    # The icon was not recognized; the digits were read at the last known box.
+    kept: bool = False
 
 
-def sample_janus(region, client_size, cancelled):
+def sample_janus(region, client_size, cancelled, last_box=None):
     if cancelled.is_set():
         return None
     games = cap.maple_windows()
@@ -118,9 +124,17 @@ def sample_janus(region, client_size, cancelled):
     frame = grab_icon(rect)
     if cancelled.is_set():
         return None
-    present, seconds = read_observation(frame)
+    present, seconds, icon_box = observe(frame)
+    if not present and last_box is not None:
+        # Buff icons stay put until the bar changes, so try the last position.
+        seconds = read_at(frame, last_box)
+        if seconds is not None:
+            return JanusSample(seconds, f'{seconds//60}:{seconds%60:02d} · 이전 위치', captured,
+                               hwnd, True, region_observed=True, frame=frame,
+                               icon_box=tuple(last_box), kept=True)
     if seconds is not None:
         status = f'{seconds//60}:{seconds%60:02d}'
     else:
         status = '아이콘 확인 · 숫자 대기' if present else '야누스 아이콘 대기'
-    return JanusSample(seconds, status, captured, hwnd, present, region_observed=True)
+    return JanusSample(seconds, status, captured, hwnd, present, region_observed=True,
+                       frame=frame, icon_box=icon_box)

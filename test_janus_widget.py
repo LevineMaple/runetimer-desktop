@@ -84,3 +84,24 @@ class JanusWidgetTests(unittest.TestCase):
                 self.assertEqual(display(at), f"{seconds // 60}:{seconds % 60:02d}")
         app._apply_janus_sample(JanusSample(None, "covered window", 105, 12, False, False))
         self.assertEqual(display(105), "--:--")
+
+    def test_grace_option_greys_estimated_time_and_persists(self):
+        app = self.app
+        app.janus_enabled = True
+        app.janus_region = (10, 10, 70, 70)
+        app.janus_client_size = (1920, 1080)
+        app._set_janus_grace_enabled(True)
+        app._draw_widget_mode(force=True)
+        canvas = app.widget_canvas
+        def shown(at):
+            app._update_widget_timer_display_lightweight(at)
+            item = app.widget_janus_text_item
+            return canvas.itemcget(item, "text"), canvas.itemcget(item, "fill")
+        for at, seconds in ((200, 41), (201, 40)):
+            app._apply_janus_sample(JanusSample(seconds, "read", at, 12, True, True))
+        self.assertEqual(shown(201.2), ("0:40", "#ffffff"))
+        app._apply_janus_sample(JanusSample(None, "lost", 202, 12, False, True))
+        self.assertEqual(shown(203.5), ("0:38", "#8f9ca3"))
+        self.assertEqual(shown(206.5)[0], "--:--")
+        saved = pc.base.json.loads(pc.base.SETTINGS_PATH.read_text(encoding="utf-8"))
+        self.assertIs(saved["janus_grace_enabled"], True)

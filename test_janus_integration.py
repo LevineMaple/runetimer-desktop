@@ -69,6 +69,7 @@ class JanusIntegrationTests(unittest.TestCase):
         app._janus_fail_frames = deque(maxlen=6)
         app._janus_last_read_frame = None
         app._janus_preview = app._janus_last_box = None
+        app._janus_icon_read_seen = None
         app.root = Mock()
 
     def stream(self, start, observations):
@@ -203,6 +204,18 @@ class JanusIntegrationTests(unittest.TestCase):
         self.stream(0, [(8, True), (7, True), (6, True)])
         self.kept(5, 3)
         self.app._janus_audio.play_once.assert_called_once()
+
+    def test_kept_reads_cannot_extend_icon_confirmation_window(self):
+        self.stream(0, [(24, True), (23, True)])
+        for at in range(2, 20):
+            self.kept(24 - at, at)
+        self.assertEqual(self.app._janus_icon_read_seen, 1)
+        self.assertEqual(self.app._janus_widget_text(19.2), '--:--')
+        self.app._janus_audio.play_once.assert_not_called()
+        # Seeing the actual icon again restores ordinary countdown tracking.
+        self.stream(20, [(12, True), (11, True)])
+        self.kept(10, 22)
+        self.assertEqual(self.app._janus_widget_text(22.2), '0:10')
 
     def test_kept_position_rejects_values_off_the_countdown(self):
         app = self.app

@@ -150,6 +150,7 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
         self._janus_last_read_frame = None
         self._janus_preview = None
         self._janus_last_box = None
+        self._janus_icon_read_seen = None
         self.janus_status = '꺼짐'
         self._janus_audio = BoosterAudio(
             base.resource_path('assets', 'sounds', 'janus.wav'),
@@ -206,6 +207,7 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
         self._janus_grace_deadline = self._janus_grace_seen = None
         self._janus_stats = deque()
         self._janus_last_box = None
+        self._janus_icon_read_seen = None
         if self._janus_active():
             self.janus_status = '남은 시간 판독 대기'
             self._janus_cancel = threading.Event()
@@ -303,6 +305,10 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
     def _janus_expected_seconds(self, now):
         # The countdown a kept-position read must match: the tracker's forecast,
         # or the last confirmed deadline right after the tracker lost the icon.
+        # Digit-only fallback reads must never renew the identity of the icon.
+        if (self._janus_icon_read_seen is None
+                or not 0 <= now - self._janus_icon_read_seen <= JANUS_KEPT_SECONDS):
+            return None
         tracker = self._janus_tracker
         if tracker.decreasing and tracker.deadline is not None:
             return tracker.deadline - now
@@ -316,10 +322,17 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
             self._janus_tracker = JanusTracker()
             self._janus_grace_deadline = self._janus_grace_seen = None
             self._janus_last_box = None
+            self._janus_icon_read_seen = None
         if sample.hwnd:
             self._janus_hwnd = sample.hwnd
         if sample.kept:
             expected = self._janus_expected_seconds(sample.captured)
+            if (self._janus_icon_read_seen is not None
+                    and sample.captured - self._janus_icon_read_seen > JANUS_KEPT_SECONDS):
+                # Expired identity must not reach the tracker's near-expiry
+                # missing-icon bridge and emit a cue for another buff.
+                self._janus_tracker = JanusTracker()
+                self._janus_grace_deadline = self._janus_grace_seen = None
             if expected is None or abs(expected - sample.seconds) > 1.5:
                 # Another buff may have slid into the old slot: only a value
                 # that continues the confirmed countdown is trusted.
@@ -337,6 +350,8 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
             self._janus_preview = (sample.frame, sample.icon_box, kind, sample.captured)
         if sample.icon_box is not None and not sample.kept:
             self._janus_last_box = sample.icon_box
+        if sample.icon_present and sample.seconds is not None and not sample.kept:
+            self._janus_icon_read_seen = sample.captured
         tracker = self._janus_tracker
         if tracker.update(sample.seconds, sample.captured, icon_present=sample.icon_present,
                           region_observed=sample.region_observed):

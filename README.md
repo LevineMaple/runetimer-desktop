@@ -4,7 +4,7 @@
 
 ## 다운로드
 
-**[Windows 실행파일 ZIP 다운로드](https://github.com/LevineMaple/runetimer-desktop/releases/download/v1.1.7/RunTimer-Windows.zip)** · [릴리즈 및 소스](https://github.com/LevineMaple/runetimer-desktop/releases/tag/v1.1.7)
+**[Windows 실행파일 ZIP 다운로드](https://github.com/LevineMaple/runetimer-desktop/releases/download/v1.1.8/RunTimer-Windows.zip)** · [릴리즈 및 소스](https://github.com/LevineMaple/runetimer-desktop/releases/tag/v1.1.8)
 
 압축을 풀고 `RuneTimer.exe`를 실행하세요. 처음 사용하는 경우 알림 볼륨은 100이며, 기존 사용자의 저장된 설정은 유지됩니다.
 

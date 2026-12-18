@@ -288,6 +288,7 @@ class BoosterMixin:
         self._booster_after_id = self.root.after(100, self._booster_tick)
 
     def _quit_app(self):
+        self._shutdown_stage('booster')
         self._booster_detection_invalidated()
         self._booster_auto_session = None
         self._booster_clock.stop()

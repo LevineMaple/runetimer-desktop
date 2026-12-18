@@ -1383,6 +1383,9 @@ class MapleTimerApp:
         except tk.TclError:
             pass
 
+    def _shutdown_stage(self, name):
+        pass
+
     def _quit_app(self):
         self.shutting_down = True
         self.widget_mode_active = False
@@ -1394,13 +1397,16 @@ class MapleTimerApp:
                 pass
             self.timer_display_after_id = None
         try:
+            self._shutdown_stage("settings")
             self._save_settings()
         except Exception:
             pass
         try:
+            self._shutdown_stage("capture")
             self._release_capture_camera()
         except Exception:
             pass
+        self._shutdown_stage("windows")
         for name in ("widget", "splash", "restore_blur_overlay", "drag_proxy", "disclaimer_dialog"):
             window = getattr(self, name, None)
             if window is not None:
@@ -1414,6 +1420,7 @@ class MapleTimerApp:
         except Exception:
             pass
         try:
+            self._shutdown_stage("exit")
             os._exit(0)
         except Exception:
             pass
@@ -2500,6 +2507,23 @@ class MapleTimerApp:
         self._dot(dots, c["red"], self._quit_app).pack(side="left", padx=(0,ui_px(13)))
         self._dot(dots, c["yellow"], self._minimize).pack(side="left", padx=(0,ui_px(13)))
         self._dot(dots, c["green"], self._reset_app_size).pack(side="left")
+        def widget_icon(color):
+            # Transparent padding keeps the click target larger than the glyph.
+            image = Image.new("RGBA", (160, 160))
+            draw = ImageDraw.Draw(image)
+            draw.rounded_rectangle((52, 36, 128, 100), radius=12, outline=color, width=10)
+            draw.rounded_rectangle((32, 60, 108, 124), radius=12, fill=(0, 0, 0, 0),
+                                   outline=color, width=10)
+            size = max(30, ui_px(40))
+            return ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS))
+
+        self.widget_icons = (widget_icon("#91F8DA"), widget_icon("white"))
+        self.widget_button = tk.Button(titlebar, image=self.widget_icons[0],
+            command=self._show_widget_mode, bg=c["surface"], activebackground=c["surface"],
+            relief="flat", bd=0, highlightthickness=0, cursor="hand2")
+        self.widget_button.bind("<Enter>", lambda e: e.widget.configure(image=self.widget_icons[1]))
+        self.widget_button.bind("<Leave>", lambda e: e.widget.configure(image=self.widget_icons[0]))
+        self.widget_button.pack(side="right")
 
         self.body = tk.Frame(self.card, bg=c["surface"])
         self.body.pack(fill="both", expand=True)

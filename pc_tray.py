@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Windows tray icon. Tk dispatches messages for a separate, hidden HWND."""
 import ctypes as C
+from collections import deque
 from ctypes import wintypes as W
 import tkinter as tk
 
@@ -51,6 +52,8 @@ class Tray:
         self.on_exit = on_exit
         self.hwnd = self.icon = self.menu = None
         self._proc = _callback(self._dispatch)
+        self._pending = deque()
+        self._poll = None
 
     def _notify(self, action):
         # Legacy callback layout gives us the mouse message in lParam.
@@ -70,20 +73,30 @@ class Tray:
                 or not self._notify(0)):
             self.close()
             return False
+        self._poll = self.root.after(30, self._drain)
         return True
 
     def _dispatch(self, hwnd, msg, wp, lp, subclass, data):
+        # Never re-enter Tcl from a native window callback, even via after_idle.
         if msg == _TRAY and wp == 1:
-            if lp == 0x0203:  # WM_LBUTTONDBLCLK
-                self.root.after_idle(self.on_open)
+            if lp in (0x0202, 0x0203):  # WM_LBUTTONUP / WM_LBUTTONDBLCLK
+                self._pending.append(self.on_open)
             elif lp == 0x0205:  # WM_RBUTTONUP
-                _user.SetForegroundWindow(hwnd)
-                self.root.after_idle(self._popup)
+                self._pending.append(self._popup)
             return 0
         if _TASKBAR_CREATED and msg == _TASKBAR_CREATED:
-            self.root.after_idle(self._recover)
+            self._pending.append(self._recover)
             return 0
         return _common.DefSubclassProc(hwnd, msg, wp, lp)
+
+    def _drain(self):
+        self._poll = None
+        try:
+            while self.hwnd and self._pending:
+                self._pending.popleft()()
+        finally:
+            if self.hwnd:
+                self._poll = self.root.after(30, self._drain)
 
     def _recover(self):
         if self.hwnd and not self.show():
@@ -134,6 +147,10 @@ class Tray:
         self.root.after_idle(callback)
 
     def close(self):
+        if self._poll is not None:
+            self.root.after_cancel(self._poll)
+            self._poll = None
+        self._pending.clear()
         if self.hwnd:
             self._notify(2)
             _common.RemoveWindowSubclass(self.hwnd, self._proc, 1)

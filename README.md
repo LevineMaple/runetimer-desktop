@@ -4,16 +4,9 @@
 
 ## 다운로드
 
-**[Windows 실행파일 ZIP 다운로드](https://github.com/LevineMaple/runetimer-desktop/releases/download/v1.1.10/RunTimer-Windows.zip)** · [릴리즈 및 소스](https://github.com/LevineMaple/runetimer-desktop/releases/tag/v1.1.10)
+**[Windows 실행파일 ZIP 다운로드](https://github.com/LevineMaple/runetimer-desktop/releases/download/v1.1.8/RunTimer-Windows.zip)** · [릴리즈 및 소스](https://github.com/LevineMaple/runetimer-desktop/releases/tag/v1.1.8)
 
 압축을 풀고 `RuneTimer.exe`를 실행하세요. 처음 사용하는 경우 알림 볼륨은 100이며, 기존 사용자의 저장된 설정은 유지됩니다.
-
-## 창 조작과 종료
-
-- 왼쪽 위 노란 버튼을 누르면 시스템 트레이로 최소화됩니다. 룬 감지와 실행 중인 타이머는 계속 작동합니다.
-- 트레이 아이콘을 한 번 클릭하거나 더블클릭하면 창이 열립니다. 우클릭하면 ‘열기’와 ‘완전 종료’를 선택할 수 있습니다.
-- 위젯 모드는 오른쪽 위 민트색 겹친 창 아이콘으로 전환하세요.
-- 빨간 버튼은 완전 종료입니다. 종료 처리가 5초 이상 지연될 때를 대비해 안전장치를 추가했습니다.
 
 ## 주요 기능
 
@@ -25,9 +18,9 @@
 - 캡처 확인, 소리 테스트, 미니맵 다시 찾기
 - `도원경 / 사계가 머무는 누각` 또는 `카르시온 / 이슈피라의 눈`을 확인하면 룬 알림음 자동 음소거
 
-## 화면 예시
+## 최신 화면
 
-이전 버전의 예시 화면입니다. v1.1.10에서는 오른쪽 위에 위젯 전환 아이콘이 있습니다.
+실제 앱을 예시 설정으로 실행해 촬영했습니다.
 
 ![메인 화면](docs/images/main.png)
 
@@ -78,7 +71,7 @@
 
 ## OBS 위젯
 
-1. 오른쪽 위 겹친 창 아이콘을 눌러 위젯 모드로 전환합니다.
+1. 앱을 위젯 모드로 전환합니다.
 2. OBS에서 **윈도우 캡처**를 추가하고 **RuneTimer OBS Widget**을 선택합니다.
 3. 분홍 배경이 보이면 색상 키 필터에 `#FF00FF`를 지정합니다.
 

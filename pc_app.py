@@ -136,8 +136,6 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
             base.log_error('obs_widget_window', exc)
 
     def __init__(self):
-        self._tray = None
-        self._closing = False
         self._init_booster(base.resource_path, base.log_error)
         self._init_halfhour(base.resource_path, base.log_error)
         self._janus_executor = None
@@ -379,64 +377,12 @@ class PcTimerApp(HalfHourUIMixin, HalfHourMixin, BoosterMixin, base.MapleTimerAp
             self._janus_audio.path = str(self._janus_sound_file())
             self._janus_audio.play_once()
 
-    def _minimize(self):
-        if self._closing or self._tray is not None or self.pc_selecting:
-            return
-        try:
-            from pc_tray import Tray
-            self._tray = Tray(self.root, self.icon_path, self._open_from_tray, self._quit_app)
-            if not self._tray.show():
-                raise OSError('트레이 아이콘 등록 실패')
-            self.root.withdraw()
-        except Exception as exc:
-            self._remove_tray()
-            base.log_error('tray', exc)
-            self._show_main_window(force_focus=True)
-            messagebox.showwarning('룬타이머', '트레이에 표시할 수 없어 창을 유지합니다.', parent=self.root)
-
-    def _remove_tray(self):
-        tray, self._tray = self._tray, None
-        if tray is not None:
-            try:
-                tray.close()
-            except Exception as exc:
-                base.log_error('tray_close', exc)
-
-    def _open_from_tray(self):
-        if not self._closing and self._tray is not None:
-            self._show_main_window(force_focus=True)
-            self._remove_tray()
-
-    def _shutdown_stage(self, name):
-        try:
-            with (DATA / 'shutdown.log').open('w' if name == 'start' else 'a', encoding='utf-8') as log:
-                log.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {os.getpid()} {name}\n')
-        except OSError:
-            pass
-
     def _quit_app(self):
-        if self._closing:
-            return
-        self._closing = self.shutting_down = True
-        # Only arm on explicit exit. Never target other running instances.
-        watchdog = threading.Timer(5.0, os._exit, args=(2,))
-        watchdog.daemon = True
-        try:
-            watchdog.start()
-            self._shutdown_stage('start')
-            self._remove_tray()
-            self._shutdown_stage('janus')
-            try:
-                self._janus_settings_changed()
-                if self._janus_executor is not None:
-                    self._janus_executor.shutdown(wait=False, cancel_futures=True)
-            except Exception as exc:
-                base.log_error('shutdown_janus', exc)
-            super()._quit_app()
-        except Exception as exc:
-            base.log_error('shutdown', exc)
-        finally:
-            os._exit(1)
+        self.shutting_down = True
+        self._janus_settings_changed()
+        if self._janus_executor is not None:
+            self._janus_executor.shutdown(wait=False, cancel_futures=True)
+        super()._quit_app()
 
     def _sound_enabled_for_key(self, key):
         if (key == 'rune' and not getattr(self, 'offline_mode_enabled', False)

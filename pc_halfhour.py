@@ -127,7 +127,6 @@ class HalfHourMixin:
         self._halfhour_after_id = self.root.after(100, self._halfhour_tick)
 
     def _quit_app(self):
-        self._shutdown_stage('coupon')
         self._halfhour_clock.stop()
         self._halfhour_audio.stop()
         if self._halfhour_after_id is not None:
